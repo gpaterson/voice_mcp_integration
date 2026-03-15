@@ -6,6 +6,33 @@
     android:layout_height="match_parent"
     android:padding="16dp">
 
+    <!-- Connection indicator row -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:gravity="center_vertical"
+        android:layout_marginBottom="4dp">
+
+        <TextView
+            android:id="@+id/connectionDot"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="●"
+            android:textSize="20sp"
+            android:textColor="#9E9E9E"
+            android:layout_marginEnd="6dp"/>
+
+        <TextView
+            android:id="@+id/connectionStatus"
+            android:layout_width="0dp"
+            android:layout_weight="1"
+            android:layout_height="wrap_content"
+            android:text="Server: Disconnected"
+            android:textSize="14sp"/>
+
+    </LinearLayout>
+
     <Switch
         android:id="@+id/modeSwitch"
         android:layout_width="match_parent"
@@ -110,6 +137,14 @@
             android:text="Save"/>
 
     </LinearLayout>
+
+    <Button
+        android:id="@+id/sendCacheButton"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:text="Send Cache (0 lines)"
+        android:enabled="false"/>
 
     <TextView
         android:id="@+id/transcriptText"

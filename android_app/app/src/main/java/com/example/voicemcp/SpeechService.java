@@ -32,6 +32,10 @@ public class SpeechService {
         void onRecognitionError(int errorCode);
     }
 
+    public interface ConnectionListener {
+        void onConnectionChanged(boolean connected);
+    }
+
     private Context context;
     private SpeechRecognizer recognizer;
     private Socket socket;
@@ -40,6 +44,9 @@ public class SpeechService {
     private String serverHost = "10.23.23.29";
     private int serverPort = 4000;
     private TranscriptListener transcriptListener;
+    private ConnectionListener connectionListener;
+    private TextCacheManager cacheManager;
+    private boolean connected = false;
     private final Handler restartHandler = new Handler(Looper.getMainLooper());
     private AudioManager audioManager;
     private boolean restartScheduled = false;
@@ -113,6 +120,18 @@ public class SpeechService {
         transcriptListener = listener;
     }
 
+    public void setConnectionListener(ConnectionListener listener) {
+        connectionListener = listener;
+    }
+
+    public void setCacheManager(TextCacheManager manager) {
+        cacheManager = manager;
+    }
+
+    public boolean isConnected() {
+        return connected;
+    }
+
     public void setServerAddress(String host, int port) {
         serverHost = host;
         serverPort = port;
@@ -123,13 +142,24 @@ public class SpeechService {
         recoveryEnabled = enabled;
     }
 
+    private void setConnected(boolean value) {
+        if (connected != value) {
+            connected = value;
+            if (connectionListener != null) {
+                restartHandler.post(() -> connectionListener.onConnectionChanged(value));
+            }
+        }
+    }
+
     private void connectSocket() {
         try {
             if (socket != null && !socket.isClosed()) socket.close();
             socket = new Socket(serverHost, serverPort);
             out = socket.getOutputStream();
+            setConnected(true);
         } catch (Exception e) {
             out = null;
+            setConnected(false);
             e.printStackTrace();
         }
     }
@@ -153,9 +183,15 @@ public class SpeechService {
                 if (out != null) {
                     out.write((text + "\n").getBytes());
                     out.flush();
+                    setConnected(true);
+                } else {
+                    setConnected(false);
+                    if (cacheManager != null) cacheManager.append(text);
                 }
             } catch (Exception e) {
                 out = null;
+                setConnected(false);
+                if (cacheManager != null) cacheManager.append(text);
                 e.printStackTrace();
             }
         }).start();
