@@ -6,6 +6,7 @@ import android.content.Intent;
 import android.content.ServiceConnection;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.graphics.Color;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.IBinder;
@@ -26,6 +27,10 @@ import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 
+import java.io.OutputStream;
+import java.net.Socket;
+import java.util.List;
+
 public class MainActivity extends AppCompatActivity {
 
     private static final float DIM_SCREEN_BRIGHTNESS = 0.01f;
@@ -33,6 +38,7 @@ public class MainActivity extends AppCompatActivity {
 
     SpeechService speechService;
     AudioCaptureService audioCaptureService;
+    private TextCacheManager cacheManager;
     private static final String PREFS = "voicemcp";
     private static final String PREF_ADDRESS = "server_address";
     private static final String PREF_RECOVERY_ENABLED = "recovery_enabled";
@@ -51,6 +57,9 @@ public class MainActivity extends AppCompatActivity {
             AudioCaptureService.LocalBinder binder = (AudioCaptureService.LocalBinder) service;
             audioCaptureService = binder.getService();
             audioCaptureServiceBound = true;
+
+            audioCaptureService.setCacheManager(cacheManager);
+            audioCaptureService.setConnectionListener(connected -> updateConnectionIndicator(connected));
 
             SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
             String savedAddress = prefs.getString(PREF_ADDRESS, "10.23.23.29:4000");
@@ -73,7 +82,10 @@ public class MainActivity extends AppCompatActivity {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
 
+        cacheManager = new TextCacheManager(this);
         speechService = new SpeechService(this);
+        speechService.setCacheManager(cacheManager);
+        speechService.setConnectionListener(connected -> updateConnectionIndicator(connected));
         requestMicPermissionIfNeeded();
         PowerManager powerManager = getSystemService(PowerManager.class);
         if (powerManager != null) {
@@ -101,6 +113,7 @@ public class MainActivity extends AppCompatActivity {
         TextView transcriptText = findViewById(R.id.transcriptText);
         EditText serverAddressField = findViewById(R.id.serverAddress);
         Button saveAddressButton = findViewById(R.id.saveAddressButton);
+        Button sendCacheButton = findViewById(R.id.sendCacheButton);
 
         serverAddressField.setText(savedAddress);
         applyAddress(savedAddress);
@@ -109,6 +122,7 @@ public class MainActivity extends AppCompatActivity {
         updateRecoveryStatusText(recoveryStatusText, recoveryEnabled);
         updateModeToggleText(modeToggleButton, captureMode);
         updateModeStatusText(modeStatusText, captureMode);
+        updateCacheButton(sendCacheButton);
 
         saveAddressButton.setOnClickListener(v -> {
             String input = serverAddressField.getText().toString().trim();
@@ -117,6 +131,8 @@ public class MainActivity extends AppCompatActivity {
             applyAddressToContinuousMode(input);
             Toast.makeText(this, "Address saved", Toast.LENGTH_SHORT).show();
         });
+
+        sendCacheButton.setOnClickListener(v -> sendCachedToServer(sendCacheButton));
 
         // Toggle capture mode
         modeToggleButton.setOnClickListener(v -> {
@@ -145,6 +161,7 @@ public class MainActivity extends AppCompatActivity {
                 runOnUiThread(() -> {
                     String prefix = isFinal ? "Final: " : "Partial: ";
                     transcriptText.setText(prefix + text);
+                    if (isFinal) updateCacheButton(sendCacheButton);
                 });
             }
 
@@ -212,7 +229,11 @@ public class MainActivity extends AppCompatActivity {
                 @Override
                 public void onTranscript(String text, boolean isFinal) {
                     TextView transcriptText = findViewById(R.id.transcriptText);
-                    runOnUiThread(() -> transcriptText.setText((isFinal ? "Final: " : "Partial: ") + text));
+                    Button sendCacheButton = findViewById(R.id.sendCacheButton);
+                    runOnUiThread(() -> {
+                        transcriptText.setText((isFinal ? "Final: " : "Partial: ") + text);
+                        if (isFinal) updateCacheButton(sendCacheButton);
+                    });
                 }
 
                 @Override
@@ -348,6 +369,65 @@ public class MainActivity extends AppCompatActivity {
         } else {
             engineStatusText.setText("STT engine: " + engineDisplayName);
         }
+    }
+
+    private void updateConnectionIndicator(boolean connected) {
+        runOnUiThread(() -> {
+            TextView dot = findViewById(R.id.connectionDot);
+            TextView status = findViewById(R.id.connectionStatus);
+            if (dot == null || status == null) return;
+            if (connected) {
+                dot.setTextColor(Color.parseColor("#4CAF50"));
+                status.setText("Server: Connected");
+            } else {
+                dot.setTextColor(Color.parseColor("#9E9E9E"));
+                status.setText("Server: Disconnected");
+            }
+        });
+    }
+
+    private void updateCacheButton(Button button) {
+        if (button == null) return;
+        new Thread(() -> {
+            int count = cacheManager.getLineCount();
+            runOnUiThread(() -> {
+                button.setText("Send Cache (" + count + " lines)");
+                button.setEnabled(count > 0);
+            });
+        }).start();
+    }
+
+    private void sendCachedToServer(Button sendCacheButton) {
+        SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+        String address = prefs.getString(PREF_ADDRESS, "10.23.23.29:4000");
+        new Thread(() -> {
+            List<String> lines = cacheManager.readLines();
+            if (lines.isEmpty()) {
+                runOnUiThread(() -> Toast.makeText(this, "No cached text to send", Toast.LENGTH_SHORT).show());
+                return;
+            }
+            try {
+                int colon = address.lastIndexOf(':');
+                String host = colon > 0 ? address.substring(0, colon) : address;
+                int port = colon > 0 ? Integer.parseInt(address.substring(colon + 1)) : 4000;
+                try (Socket socket = new Socket(host, port);
+                     OutputStream out = socket.getOutputStream()) {
+                    for (String line : lines) {
+                        out.write((line + "\n").getBytes());
+                    }
+                    out.flush();
+                }
+                cacheManager.clear();
+                runOnUiThread(() -> {
+                    updateCacheButton(sendCacheButton);
+                    Toast.makeText(this, "Sent " + lines.size() + " cached line(s)", Toast.LENGTH_SHORT).show();
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    Toast.makeText(this, "Failed to send cache: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                });
+            }
+        }).start();
     }
 
     private void requestMicPermissionIfNeeded() {

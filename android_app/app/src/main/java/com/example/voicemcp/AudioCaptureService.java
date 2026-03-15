@@ -29,6 +29,9 @@ public class AudioCaptureService extends Service {
     private OutputStream audioStream;
     private String serverHost = "10.23.23.29";
     private int serverPort = 4000;
+    private TextCacheManager cacheManager;
+    private ConnectionListener connectionListener;
+    private boolean connected = false;
 
     // Pluggable STT engines
     private final Map<String, SttEngine> engines = new LinkedHashMap<>();
@@ -41,6 +44,10 @@ public class AudioCaptureService extends Service {
         void onSpeechDetected(String message);
         void onTranscript(String text, boolean isFinal);
         void onError(String message);
+    }
+
+    public interface ConnectionListener {
+        void onConnectionChanged(boolean connected);
     }
 
     private AudioListener audioListener;
@@ -114,6 +121,18 @@ public class AudioCaptureService extends Service {
         }
     }
 
+    public void setConnectionListener(ConnectionListener listener) {
+        this.connectionListener = listener;
+    }
+
+    public void setCacheManager(TextCacheManager manager) {
+        this.cacheManager = manager;
+    }
+
+    public boolean isConnected() {
+        return connected;
+    }
+
     /** Switch to the engine identified by key. Initializes on first use. */
     public void setEngine(String engineKey) {
         if (engineKey == null || engineKey.isEmpty() || engineKey.equals(activeEngineKey)) {
@@ -165,6 +184,16 @@ public class AudioCaptureService extends Service {
         connectSocket();
     }
 
+    private void setConnected(boolean value) {
+        if (connected != value) {
+            connected = value;
+            if (connectionListener != null) {
+                new android.os.Handler(android.os.Looper.getMainLooper())
+                        .post(() -> connectionListener.onConnectionChanged(value));
+            }
+        }
+    }
+
     private void connectSocket() {
         new Thread(() -> {
             try {
@@ -173,8 +202,10 @@ public class AudioCaptureService extends Service {
                 }
                 socket = new Socket(serverHost, serverPort);
                 audioStream = socket.getOutputStream();
+                setConnected(true);
             } catch (Exception e) {
                 audioStream = null;
+                setConnected(false);
                 e.printStackTrace();
             }
         }).start();
@@ -261,23 +292,39 @@ public class AudioCaptureService extends Service {
     }
 
     private void sendTranscriptToServer(String text) {
-        if (audioStream == null) {
-            return;
-        }
         new Thread(() -> {
             try {
                 if (audioStream == null || socket == null || socket.isClosed()) {
-                    connectSocket();
+                    connectSocketSync();
                 }
                 if (audioStream != null) {
                     audioStream.write((text + "\n").getBytes());
                     audioStream.flush();
+                    setConnected(true);
+                } else {
+                    if (cacheManager != null) cacheManager.append(text);
                 }
             } catch (Exception e) {
                 audioStream = null;
+                setConnected(false);
+                if (cacheManager != null) cacheManager.append(text);
                 e.printStackTrace();
             }
         }).start();
+    }
+
+    /** Synchronous socket connect used inside an already-background thread. */
+    private void connectSocketSync() {
+        try {
+            if (socket != null && !socket.isClosed()) socket.close();
+            socket = new Socket(serverHost, serverPort);
+            audioStream = socket.getOutputStream();
+            setConnected(true);
+        } catch (Exception e) {
+            audioStream = null;
+            setConnected(false);
+            e.printStackTrace();
+        }
     }
 
     private byte[] shortToBytes(short[] audio, int validSamples) {
